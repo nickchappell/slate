@@ -1726,6 +1726,91 @@ shipping.
    alone today rather than normalized to `0`. Broadening that is future
    work, not yet needed by any real fixture on hand.
 
+4. **Finder tags/metadata from existing embedded metadata
+   (`--write-finder-metadata`).** Not built. Copy selected values that
+   already exist inside a clip's container (QuickTime `Keys`/`ItemList`
+   atoms or XMP -- anything `exiftool`/`ffprobe` can read) out to
+   Finder-visible metadata, so they're searchable and sortable in Finder
+   without opening the file. This is a read-from-file, write-to-Finder
+   feature: it never writes into the container, so it doesn't conflict
+   with "Deliberately never written" in "Metadata Embedding" above (that
+   rule is about slate overwriting camera-sourced values *inside* the
+   file; here `com.apple.quicktime.software` is only read).
+
+   **Flag:** `--write-finder-metadata`, off by default, gating the whole
+   feature -- same wiring as `--add-metadata` (config key
+   `write_finder_metadata`, CLI flag > config > default `False`).
+   Combinable with the three rename phases (applied per file right after
+   its own rename, same slot as `--add-metadata`) and, most likely, with
+   `--metadata-backfill` for already-renamed footage.
+
+   **Mechanism:** the `osxmetadata` package (`OSXMetaData(path).tags`,
+   `Tag(name, color)`), which handles the `com.apple.metadata:
+   _kMDItemUserTags` binary-plist encoding and the `"name\n<colorIndex>"`
+   suffix. Must be merged, not overwritten: read the file's existing tags,
+   append, dedupe case-insensitively, so tags a human added by hand
+   survive. Tradeoffs weighed and accepted for this prototype:
+   `osxmetadata` pulls in PyObjC, which is slow to import, so it has to be
+   imported lazily (same pattern as `mlx_vlm` in `inference.py` -- see
+   "Startup Time"); a plain `xattr` + `plistlib` write would be lighter
+   (no PyObjC) and is the fallback if the dependency weight or Python-
+   version support becomes a problem. Because tags live in an xattr, they
+   are *not* carried over by an `ffmpeg` remux (the `metadata.py`
+   fallback) or by copies to non-APFS volumes -- so the tag write must run
+   *after* any exiftool/remux step on that file, and a plain `os.rename`
+   (Phase 2) preserves them. Tag names must not contain a newline (the
+   color separator).
+
+   **Config:** a new `[finder_metadata]` table in `config.toml`, mapping
+   which source metadata fields get written and where in Finder they go.
+   Config-only, no per-field CLI flag. For the first prototype exactly one
+   source is supported -- the app that recorded the video:
+
+   ```toml
+   [finder_metadata]
+   # Each entry: a source field read from the file's embedded metadata,
+   # and the Finder destination it's written to. For now "tag" is the
+   # only supported destination.
+   [[finder_metadata.field]]
+   source = "com.apple.quicktime.software"  # recording app, e.g. "Kino"
+   destination = "tag"
+   ```
+
+   Adding another field later is a new `[[finder_metadata.field]]` entry,
+   not a code change, as long as it is readable by `exiftool` and its
+   destination is supported.
+
+   **Prototype scope:** read `com.apple.quicktime.software` (falling back
+   to the classic `©swr` atom, or an XMP equivalent, when `Keys` doesn't
+   carry it), and append its value as one Finder tag on the file. A file
+   with no such value gets no tag and no error -- reported in the status
+   output as skipped, not failed.
+
+   **Natural follow-ons, deliberately not part of the prototype**
+   (candidates for further `field` entries or destinations):
+   - Other tag sources: camera make/model (`com.apple.quicktime.make`/
+     `.model`), codec, resolution class (`4K`), frame rate, year.
+   - `destination = "comment"`: the caption/long description into Finder's
+     Comments field (`kMDItemFinderComment`), the only free-text field
+     Finder surfaces.
+   - Restoring file Date Created/Modified from the embedded
+     `com.apple.quicktime.creationdate`/`creation_time`, which footage
+     routinely loses when copied between drives. Changing birthtime needs
+     `SetFile -d` or a `setattrlist` call (`os.utime` only sets mtime/
+     atime), and it alters real file timestamps, so it deserves its own
+     opt-in rather than riding along with tags.
+   - `kMDItemWhereFroms` (technically for download URLs, so a semantic
+     stretch) and the FinderInfo color label (fiddly binary blob, largely
+     superseded by colored tags): considered, probably skip.
+
+   **Open questions to check before building:** whether Spotlight's
+   importer already surfaces `--add-metadata`'s Title/Description/Keywords
+   in Get Info on its own (if so, duplicating them into xattrs adds
+   little); how many tags per clip before the Finder sidebar becomes noise
+   (argues for an explicit, short field list, as in the config above); and
+   whether `osxmetadata` supports the project's Python floor and 3.15 once
+   that upgrade is unblocked (see CLAUDE.md "Planned Improvements").
+
 ## Configuration
 
 **Location:** `~/.config/slate/config.toml`, hardcoded as the default in
