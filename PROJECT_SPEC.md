@@ -1803,6 +1803,117 @@ shipping.
      stretch) and the FinderInfo color label (fiddly binary blob, largely
      superseded by colored tags): considered, probably skip.
 
+   **Matching against already-known Finder tags (undefined, to be spec'd
+   later).** The merge described above only dedupes (case-insensitively)
+   against the tags already on *that file*. It does not consult the
+   system-wide set of tags the user already has, so a clip with no tags
+   would get a brand-new `NIKON ZR` tag even if `Nikon ZR` is already in
+   use elsewhere, and nothing here defines handling for spacing
+   differences (`NikonZR`, doubled/trailing spaces) at all. **The user's
+   tag dedupe/normalization preferences are currently undefined** and
+   will be spec'd out in a later pass; the sketch below is a starting
+   point, not a decision.
+
+   - *Source of known tags (unverified):* Finder's own tag list (believed
+     to be a `FinderTagDict` key in `com.apple.finder.plist`, possibly
+     synced under `~/Library/SyncedPreferences/` -- undocumented, may
+     change between macOS versions), and/or Spotlight (`mdfind` on
+     `kMDItemUserTags`, which only finds tags currently on files, not
+     tags that exist in Finder with no files).
+   - *Normalization for comparison only:* casefold, strip, collapse
+     internal whitespace, and possibly ignore spaces entirely. Compare on
+     that key; never alter the original value.
+   - *Prefer the existing spelling:* on a normalized match, write the
+     known tag's exact spelling; with several matches, pick
+     deterministically (e.g. most-used).
+   - *Fail safe:* if the known-tag list can't be read, write the new tag
+     as-is and report it rather than failing.
+   - *Possible config:* a switch such as `match_existing_tags = true`
+     under `[finder_metadata]`; name and default undecided.
+   - *To test first:* how Finder treats two differently-cased strings in
+     the xattr (case-insensitive in some contexts, not others -- not yet
+     confirmed), which determines how strict matching has to be.
+
+   **User-maintained canonical names (`canonical_names`).** The known-tag
+   matching above can only reuse a spelling that already exists somewhere
+   on the system; it can't decide what the *first* `Nikon ZR` tag should
+   look like, so the first one would be created with whatever spelling the
+   camera/app embedded (`NIKON ZR`). A user-maintained list in the config
+   file fixes that by acting as the source of preferred capitalization and
+   spacing, independent of Finder internals:
+
+   ```toml
+   [finder_metadata.canonical_names]
+   manufacturers = ["Nikon", "Apple", "Sony", "Blackmagic Design"]
+   models = ["Nikon ZR", "iPhone 17 Pro", "FX3"]
+   ```
+
+   Lookup order for a value about to be written as a tag:
+   1. Normalize it for comparison only (casefold, strip, collapse
+      whitespace; whether to also ignore spaces entirely, so `NikonZR`
+      matches `Nikon ZR`, is open -- see below).
+   2. If it matches a canonical entry, write the canonical spelling.
+   3. Otherwise fall back to the already-known-Finder-tag matching above.
+   4. If that also finds nothing (or the tag list can't be read), write
+      the raw value, as in the prototype.
+
+   Notes:
+   - Matching never alters the source file's embedded value, only the
+     string written as the Finder tag.
+   - A value that matches nothing falls through safely, so a missing entry
+     degrades to the un-normalized behavior rather than failing. Logging
+     "unrecognized value" in the status output would make gaps in the list
+     visible; not decided.
+   - The list is hand-maintained: each new camera or app needs an entry to
+     benefit. That cost is accepted in exchange for not depending on
+     undocumented Finder internals.
+   - Applies naturally to the make/model follow-ons above, and the
+     prototype's app name (`Kino`, `Moment Pro`) would benefit from the
+     same list. Whether it should be one combined list rather than
+     separate `manufacturers`/`models` lists, and what the table should
+     be called, is not settled -- the `manufacturers`/`models` split
+     above is illustrative only.
+
+   **Decision: embedded values are not altered.** `canonical_names` (and
+   everything else in this feature) normalizes only the string written as
+   the Finder tag; slate does not rewrite the corresponding value inside
+   the file (e.g. `NIKON ZR` stays `NIKON ZR` in `Keys`/`ItemList`/XMP).
+   Rewriting embedded make/model/software values was considered and
+   deliberately left out of scope for now. Reasons: it would break the
+   "Deliberately never written" rule in "Metadata Embedding" (those are
+   genuine camera-sourced values) and silently change provenance data;
+   Bento4's `mp4edit --replace` could do it in principle, but unlike
+   `--rotate`'s fixed-size `tkhd` patch it means hand-building `ilst`/
+   `data` atom payloads kept consistent with the `keys` atom, with
+   possible `stco`/`co64` chunk-offset shifts if `moov` precedes `mdat`
+   and the size changes (unverified whether `mp4edit` corrects them) and
+   duplicate containers to keep in sync (see `spec/
+   metadata-write-corruption.md`); `exiftool` is the more natural tool
+   for such edits if this is ever revisited. If it is revisited, it
+   should be a separate opt-in, preserving the original value in a
+   `com.slate.original-*` key as `metadata.py` already does for
+   collisions.
+
+   **Still unresolved after `canonical_names`:**
+   - *Precedence between the two spelling sources.* If the config says
+     `Nikon ZR` but an existing Finder tag is spelled `NIKON ZR`, which
+     wins? Leaning toward the config (explicit, no dependence on
+     undocumented Finder internals), but that can create a second tag next
+     to the old one; a mode where the Finder tag list overrides is
+     possible. Not decided.
+   - Whether and how to read Finder's own known-tag list at all (the
+     `FinderTagDict`/Spotlight options above are unverified).
+   - How aggressive normalization should be (ignore internal spaces?
+     punctuation?), and the tiebreak when several known tags match one
+     normalized value.
+   - The config switch's name, default, and whether `canonical_names`
+     matching is always on once the table exists or gated separately.
+   - How Finder treats differently-cased strings in the xattr (to be
+     tested, as above).
+   - The user's overall tag dedupe/normalization preferences remain
+     undefined, as stated at the top of this section; `canonical_names`
+     feeds into that pass rather than replacing it.
+
    **Open questions to check before building:** whether Spotlight's
    importer already surfaces `--add-metadata`'s Title/Description/Keywords
    in Get Info on its own (if so, duplicating them into xattrs adds
