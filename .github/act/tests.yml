@@ -1,0 +1,27 @@
+# Local-only workflow, run with nektos/act (https://github.com/nektos/act).
+#
+# This lives in .github/act/ rather than .github/workflows/ on purpose:
+# GitHub Actions only picks up workflows from .github/workflows/, so it
+# never runs this file. .actrc points act at this directory instead.
+# (slate has no CI -- see "Deliberate Non-Goals" in CLAUDE.md.)
+#
+# Runs the same gate as `make check` (lint + format-check + lock-check +
+# unit tests) so there is one definition of "passing", not two.
+name: check
+
+on:
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: astral-sh/setup-uv@v6
+
+      - name: Install dependencies
+        run: make install
+
+      - name: Lint, format, lock check, unit tests
+        run: make check
